@@ -1,0 +1,43 @@
+---
+# cp inventory.example.yml inventory.yml   (inventory.yml is git-ignored)
+all:
+  vars:
+    # ───────────── GitLab server ─────────────
+    # Public IPv4 of the GitLab server (required)
+    gitlab_server_ip: 203.0.113.10
+
+    # Real domain whose DNS points to gitlab_server_ip. Empty = IP / local hostname mode.
+    gitlab_domain: ""
+    # Domain mode only: HTTPS via Let's Encrypt
+    gitlab_letsencrypt: true
+    gitlab_letsencrypt_email: ""
+
+    # IP mode only: local hostname, and whether the URL uses "ip" or "hostname"
+    gitlab_local_hostname: gitlab.local
+    gitlab_access_via: ip
+
+    # ───────────── GitLab Runner ─────────────
+    # Empty = an instance runner is created automatically on the host in the "gitlab" group.
+    # Otherwise a glrt-... token; encrypt it with ansible-vault (see README).
+    gitlab_runner_token: ""
+    gitlab_runner_executor: docker  # docker | shell
+
+    # All other settings: roles/*/defaults/main.yml
+
+  children:
+    gitlab:
+      hosts:
+        gitlab-server:
+          ansible_host: 203.0.113.10
+          ansible_user: root
+          # Running Ansible on the server itself? Use this instead of the two lines above:
+          # ansible_connection: local
+
+    # Optional: remove this group if you do not need a runner.
+    # A runner may share the GitLab server (as here) or live on other hosts.
+    gitlab_runners:
+      hosts:
+        gitlab-server:
+        # runner-1:
+        #   ansible_host: 203.0.113.20
+        #   ansible_user: root

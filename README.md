@@ -1,129 +1,98 @@
-# GitLab CE Auto Installer (Ubuntu 22.04)
+# GitLab CE + Runner with Ansible
 
-A simple one-command script to install **GitLab Community Edition** on **Ubuntu 22.04 (Jammy)**.  
-Supports both **IP-based** and **domain-based** setups, with optional **HTTPS + Let’s Encrypt**.
+Ansible playbook that installs **GitLab Community Edition** and, optionally, **GitLab Runner**
+on Ubuntu 22.04, 24.04 or 26.04. It supports IP-only and domain setups, with HTTPS via Let's Encrypt.
 
----
+## Requirements
 
-##  Requirements
-- Ubuntu 22.04 LTS (Jammy)
-- Root or sudo privileges
-- Public IP address
-- (Optional) A valid domain name pointing to the server IP
+- On your machine: `ansible-core` 2.16+ (no extra collections needed)
+- On the servers: Ubuntu, SSH access as root or a sudo user, and at least 8 GB RAM for GitLab
+- Optional: a domain pointing to the server IP
 
----
-
-##  Quick Start
-```bash
-cp .env.example .env     # fill in SERVER_IP, domain, etc.
-sudo bash install_gitlab.sh
-```
-
-All settings live in **`.env`** (see `.env.example`). Anything left empty is asked interactively,
-so running without a `.env` works exactly like before. Use another file with
-`sudo ENV_FILE=/path/to/file bash install_gitlab.sh`.
-
-For a fully unattended install set `ASSUME_YES=yes` in `.env`.
-
-| Variable | Description |
-|---|---|
-| `SERVER_IP` | Public IP of the server |
-| `USE_DOMAIN` | `yes` = real domain, `no` = IP / local hostname |
-| `GITLAB_HOSTNAME` | Domain (`gitlab.example.com`) or local hostname (`gitlab.local`) |
-| `USE_LETSENCRYPT`, `LE_EMAIL` | HTTPS via Let's Encrypt (domain mode only) |
-| `ACCESS_VIA` | `ip` or `hostname` (non-domain mode) |
-| `EXTERNAL_URL` | Optional override of the computed URL |
-| `CREATE_BACKUP` | Create a backup after install (default `yes`) |
-| `INSTALL_RUNNER` | Also install a GitLab Runner on this server (default `no`) |
-
----
-
-##  GitLab Runner
-
-Install and register a runner, on the GitLab server or on a separate machine:
+## Quick start
 
 ```bash
-cp .env.example .env     # set GITLAB_URL, RUNNER_TOKEN, RUNNER_EXECUTOR ...
-sudo bash install_gitlab_runner.sh
+cp inventory.example.yml inventory.yml   # fill in IPs, domain, etc.
+ansible all -m ping
+ansible-playbook site.yml
 ```
 
-* **Token:** create a runner in GitLab (*Admin → CI/CD → Runners → New instance runner*, or
-  *Project → Settings → CI/CD → Runners*) and put the `glrt-...` token in `RUNNER_TOKEN`.
-  Tags / "run untagged" for such tokens are configured in that UI.
-* **On the GitLab server itself** you can leave `RUNNER_TOKEN` empty: an instance runner is
-  created automatically via `gitlab-rails` (using `RUNNER_TAGS` / `RUNNER_RUN_UNTAGGED`).
-  Or just set `INSTALL_RUNNER=yes` before running `install_gitlab.sh`.
-* **Executor:** `docker` (default, installs `docker.io`) or `shell`.
-  Set `RUNNER_DOCKER_PRIVILEGED=yes` for docker-in-docker builds.
-* If GitLab is reached by a local hostname (e.g. `gitlab.local`), set
-  `RUNNER_DOCKER_EXTRA_HOSTS=gitlab.local:<SERVER_IP>` so job containers can resolve it
-  (done automatically when installed via `INSTALL_RUNNER=yes`).
+With a sudo user that needs a password, add `--ask-become-pass`.
+The playbook can be re-run safely; it only changes what differs.
+
+Run one part only:
 
 ```bash
-sudo gitlab-runner list
-sudo gitlab-runner verify
-sudo journalctl -u gitlab-runner -f
+ansible-playbook site.yml --tags gitlab
+ansible-playbook site.yml --tags runner
 ```
 
----
+## Settings
 
-##  Access GitLab
+Set these in `inventory.yml`. The full list is in `roles/*/defaults/main.yml`.
 
-* Via IP:
+| Variable | Default | Description |
+|---|---|---|
+| `gitlab_server_ip` | – | Public IPv4 of the GitLab server (required) |
+| `gitlab_domain` | empty | Real domain; empty = IP / local hostname mode |
+| `gitlab_letsencrypt` | `true` | HTTPS via Let's Encrypt (domain mode only) |
+| `gitlab_letsencrypt_email` | empty | Required when Let's Encrypt is used |
+| `gitlab_local_hostname` | `gitlab.local` | Hostname when there is no domain |
+| `gitlab_access_via` | `ip` | `ip` or `hostname` (no-domain mode) |
+| `gitlab_external_url` | computed | Override the URL |
+| `gitlab_version` | empty | Pin a version, e.g. `19.7.0-ce.0` |
+| `gitlab_apt_upgrade` | `false` | Upgrade all system packages first |
+| `gitlab_extra_config` | empty | Extra lines for `gitlab.rb` |
+| `gitlab_create_backup` | `true` | Create a backup if none exists |
+| `gitlab_show_root_password` | `false` | Print the initial root password |
 
-  ```
-  http://<SERVER_IP>
-  ```
-* Via domain:
+## GitLab Runner
 
-  ```
-  https://gitlab.<your-domain>
-  ```
+Add hosts to the `gitlab_runners` group: the GitLab server itself, other machines, or both.
 
----
+| Variable | Default | Description |
+|---|---|---|
+| `gitlab_runner_token` | empty | `glrt-...` token; empty = create an instance runner automatically |
+| `gitlab_runner_url` | GitLab URL | Set it when GitLab is not managed by this playbook |
+| `gitlab_runner_executor` | `docker` | `docker` or `shell` |
+| `gitlab_runner_docker_image` | `alpine:latest` | Default job image |
+| `gitlab_runner_docker_privileged` | `false` | Needed for docker-in-docker |
+| `gitlab_runner_docker_extra_hosts` | computed | List of `host:ip` for job containers |
+| `gitlab_runner_tags` | `[]` | Tags for auto-created runners |
+| `gitlab_runner_run_untagged` | `true` | Run untagged jobs (auto-created runners) |
+| `gitlab_runner_concurrent` | `2` | Parallel jobs per machine |
 
-##  Login Credentials
+Runner settings other than `gitlab_runner_concurrent` apply at registration. To change them later, edit
+`/etc/gitlab-runner/config.toml`, or run `gitlab-runner unregister --name <name>` and re-run the playbook.
 
-View your initial root password:
+Encrypt a token instead of storing it as plain text:
+
+```bash
+ansible-vault encrypt_string --stdin-name gitlab_runner_token   # paste the output into inventory.yml
+ansible-playbook site.yml --ask-vault-pass
+```
+
+## Login
+
+The user is `root`. Read the initial password on the server (GitLab deletes the file after 24 hours):
 
 ```bash
 sudo cat /etc/gitlab/initial_root_password
 ```
 
-* **Username:** `root`
-* **Password:** (value from file above)
+If it is gone: `sudo gitlab-rake "gitlab:password:reset[root]"`.
 
----
+## Common tasks
 
-##  Enable HTTPS Later
+- **Switch to a domain with HTTPS:** set `gitlab_domain` and `gitlab_letsencrypt_email`, then re-run the
+  playbook. Runners that are already registered keep the old URL and must be registered again.
+- **Upgrade GitLab:** back up, set `gitlab_version`, and re-run. Do not skip the required stops in the
+  [upgrade path](https://docs.gitlab.com/update/upgrade_paths/).
+- **Back up:** `sudo gitlab-backup create` writes to `/var/opt/gitlab/backups/`. It does not include
+  `/etc/gitlab/gitlab-secrets.json` and `gitlab.rb`; copy those separately, or the backup cannot be fully restored.
 
-1. Point your domain to the server IP.
-2. Edit:
+## Migrating from the old shell scripts
 
-   ```ruby
-   # /etc/gitlab/gitlab.rb
-   external_url "https://gitlab.yourdomain.tld"
-   letsencrypt['enable'] = true
-   letsencrypt['contact_emails'] = ['you@example.com']
-   ```
-3. Apply changes:
-
-   ```bash
-   sudo gitlab-ctl reconfigure
-   ```
-
----
-
-##  Useful Commands
-
-```bash
-sudo gitlab-ctl status
-sudo gitlab-ctl reconfigure
-sudo gitlab-ctl tail
-sudo gitlab-rake gitlab:backup:create
-```
-
-> Backups are stored in `/var/opt/gitlab/backups/`.
-
----
-```
+`install_gitlab.sh`, `install_gitlab_runner.sh` and `.env` are replaced by this playbook. Move your `.env`
+values to `inventory.yml`. To avoid registering an existing runner twice, set `gitlab_runner_name` to its
+current name. Legacy registration tokens are no longer supported; use a `glrt-...` token.

@@ -1,0 +1,138 @@
+---
+- name: Validate settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_release'] in ['jammy', 'noble', 'resolute']
+      - gitlab_runner_url is match('^https?://[^/]+')
+      - gitlab_runner_executor in ['docker', 'shell']
+      - gitlab_runner_token | length > 0 or groups['gitlab'] | default([]) | length > 0
+    fail_msg: >-
+      Needs Ubuntu 22.04/24.04/26.04, a GitLab URL (gitlab_server_ip, gitlab_domain or gitlab_runner_url),
+      gitlab_runner_executor (docker or shell), and gitlab_runner_token when there is no host
+      in the "gitlab" group.
+
+- name: Map the local GitLab hostname in /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    line: "{{ gitlab_server_ip }} {{ gitlab_local_hostname }} gitlab"
+  when:
+    - gitlab_server_ip | length > 0
+    - not gitlab_domain
+    - gitlab_access_via == 'hostname'
+
+# The old shell installer used the same repository with a different key path, which apt rejects
+- name: Remove the repository file left by the old installer
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/runner_gitlab-runner.list
+    state: absent
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, python3-debian]
+    update_cache: true
+
+- name: Add the GitLab Runner repository
+  ansible.builtin.deb822_repository:
+    name: gitlab-runner
+    uris: https://packages.gitlab.com/runner/gitlab-runner/ubuntu
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: main
+    signed_by: https://packages.gitlab.com/gpgkey/gpg.key
+
+- name: Install GitLab Runner
+  ansible.builtin.apt:
+    name:
+      - "gitlab-runner{{ gitlab_runner_version_suffix }}"
+      - "gitlab-runner-helper-images{{ gitlab_runner_version_suffix }}"
+    update_cache: true
+  vars:
+    gitlab_runner_version_suffix: "{{ '=' ~ gitlab_runner_version if gitlab_runner_version else '' }}"
+
+- name: Set up Docker
+  when: gitlab_runner_executor == 'docker'
+  block:
+    # Do not replace an existing docker-ce installation
+    - name: Check whether Docker is installed
+      ansible.builtin.stat:
+        path: /usr/bin/docker
+      register: gitlab_runner_docker
+
+    - name: Install Docker
+      ansible.builtin.apt:
+        name: docker.io
+      when: not gitlab_runner_docker.stat.exists
+
+    - name: Enable and start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+- name: Check whether the runner is already registered
+  ansible.builtin.command:
+    argv: [grep, -qF, 'name = "{{ gitlab_runner_name }}"', /etc/gitlab-runner/config.toml]
+  register: gitlab_runner_registered
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Register the runner
+  when: gitlab_runner_registered.rc != 0
+  block:
+    - name: Create an instance runner in GitLab (takes about a minute)
+      ansible.builtin.command:
+        argv: [gitlab-rails, runner, "{{ lookup('ansible.builtin.file', 'create_runner.rb') }}"]
+      environment:
+        R_NAME: "{{ gitlab_runner_name }}"
+        R_TAGS: "{{ gitlab_runner_tags | join(',') }}"
+        R_UNTAGGED: "{{ gitlab_runner_run_untagged | bool | string | lower }}"
+      delegate_to: "{{ groups['gitlab'] | first }}"
+      register: gitlab_runner_created
+      changed_when: true
+      no_log: true  # the output contains the token
+      when: not gitlab_runner_token
+
+    - name: Register the runner with GitLab
+      ansible.builtin.command:
+        argv: "{{ gitlab_runner_base_args + gitlab_runner_docker_args + gitlab_runner_tls_args }}"
+      environment:
+        # Passed via the environment so it does not show up in the process list
+        CI_SERVER_TOKEN: >-
+          {{ gitlab_runner_token or
+             (gitlab_runner_created.stdout | regex_search('RUNNER_TOKEN=(\S+)', '\1') | first) }}
+      vars:
+        gitlab_runner_base_args:
+          - gitlab-runner
+          - register
+          - --non-interactive
+          - "--url={{ gitlab_runner_url }}"
+          - "--name={{ gitlab_runner_name }}"
+          - "--executor={{ gitlab_runner_executor }}"
+        gitlab_runner_docker_args: >-
+          {{ (['--docker-image=' ~ gitlab_runner_docker_image, '--docker-volumes=/cache']
+              + (['--docker-privileged'] if gitlab_runner_docker_privileged | bool else [])
+              + (gitlab_runner_docker_extra_hosts | map('regex_replace', '^', '--docker-extra-hosts=') | list))
+             if gitlab_runner_executor == 'docker' else [] }}
+        gitlab_runner_tls_args: >-
+          {{ ['--tls-ca-file=' ~ gitlab_runner_tls_ca_file] if gitlab_runner_tls_ca_file else [] }}
+      changed_when: true
+      notify: Restart gitlab-runner
+
+- name: Set the number of parallel jobs
+  ansible.builtin.lineinfile:
+    path: /etc/gitlab-runner/config.toml
+    regexp: '^concurrent\s*='
+    line: "concurrent = {{ gitlab_runner_concurrent }}"
+    insertbefore: BOF
+  notify: Restart gitlab-runner
+
+- name: Enable and start the runner service
+  ansible.builtin.systemd_service:
+    name: gitlab-runner
+    enabled: true
+    state: started
+
+- name: Verify the connection to GitLab
+  ansible.builtin.command: gitlab-runner verify
+  changed_when: false

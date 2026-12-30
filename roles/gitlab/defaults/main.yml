@@ -1,0 +1,25 @@
+---
+# Shared settings (IP, domain, URL) are in roles/gitlab_common/defaults/main.yml
+
+# Exact package version, e.g. "19.7.0-ce.0". Empty = latest on first install, then left alone.
+gitlab_version: ""
+
+# Contact address for Let's Encrypt (required when it is enabled)
+gitlab_letsencrypt_email: ""
+# Skip the check that gitlab_domain resolves to gitlab_server_ip
+gitlab_skip_dns_check: false
+
+# Set the system hostname to the GitLab hostname
+gitlab_set_hostname: true
+# Allow SSH/HTTP/HTTPS in UFW (only if UFW is installed; never enables it)
+gitlab_configure_ufw: true
+# Upgrade all system packages first (this also upgrades an unpinned GitLab)
+gitlab_apt_upgrade: false
+
+# Extra lines for /etc/gitlab/gitlab.rb
+gitlab_extra_config: ""
+
+# Create a backup if none exists yet
+gitlab_create_backup: true
+# Print the initial root password at the end (it will appear in the Ansible output)
+gitlab_show_root_password: false
