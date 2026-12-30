@@ -1,0 +1,14 @@
+---
+- name: Install GitLab CE
+  hosts: gitlab
+  become: true
+  roles:
+    - role: gitlab
+  tags: [gitlab]
+
+- name: Install and register GitLab Runner
+  hosts: gitlab_runners
+  become: true
+  roles:
+    - role: gitlab_runner
+  tags: [runner]

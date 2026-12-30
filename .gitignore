@@ -1,1 +1,4 @@
 .env
+inventory.yml
+.vault_pass
+*.retry

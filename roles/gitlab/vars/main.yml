@@ -1,0 +1,4 @@
+---
+# Derived values, not meant to be overridden
+gitlab_hostname: "{{ gitlab_domain or gitlab_local_hostname }}"
+gitlab_use_letsencrypt: "{{ gitlab_domain | length > 0 and gitlab_letsencrypt | bool }}"

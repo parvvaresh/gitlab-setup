@@ -1,0 +1,133 @@
+---
+- name: Validate settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_release'] in ['jammy', 'noble', 'resolute']
+      - gitlab_server_ip is match('^\d{1,3}(\.\d{1,3}){3}$')
+      - gitlab_access_via in ['ip', 'hostname']
+      - not gitlab_use_letsencrypt or gitlab_letsencrypt_email | length > 0
+    fail_msg: >-
+      Needs Ubuntu 22.04/24.04/26.04, gitlab_server_ip (IPv4), gitlab_access_via (ip or hostname),
+      and gitlab_letsencrypt_email when Let's Encrypt is used.
+
+# Runs before /etc/hosts is touched, otherwise the local entry would hide the real DNS answer
+- name: Check that the domain resolves to this server
+  when: gitlab_use_letsencrypt and not gitlab_skip_dns_check | bool
+  block:
+    - name: Resolve the domain
+      ansible.builtin.command:
+        argv: [getent, ahostsv4, "{{ gitlab_domain }}"]
+      register: gitlab_dns
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Stop if DNS does not match
+      ansible.builtin.assert:
+        that: gitlab_server_ip in gitlab_dns.stdout.split()
+        fail_msg: >-
+          {{ gitlab_domain }} does not resolve to {{ gitlab_server_ip }}, which Let's Encrypt needs.
+          Fix DNS, or set gitlab_skip_dns_check=true.
+
+- name: Set the system hostname
+  ansible.builtin.hostname:
+    name: "{{ gitlab_hostname }}"
+  when: gitlab_set_hostname | bool
+
+- name: Map the hostname in /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    line: "{{ gitlab_server_ip }} {{ gitlab_hostname }} gitlab"
+
+- name: Check whether UFW is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: gitlab_ufw
+
+- name: Open firewall ports
+  ansible.builtin.command:
+    argv: [ufw, allow, "{{ item }}"]
+  loop: "{{ ['80/tcp', '443/tcp', (ansible_port | default(22, true)) ~ '/tcp'] }}"
+  register: gitlab_ufw_result
+  changed_when: "'Skipping' not in gitlab_ufw_result.stdout"
+  when:
+    - gitlab_configure_ufw | bool
+    - gitlab_ufw.stat.exists
+
+# The old shell installer used the same repository with a different key path, which apt rejects
+- name: Remove the repository file left by the old installer
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/gitlab_gitlab-ce.list
+    state: absent
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, python3-debian]
+    update_cache: true
+
+- name: Upgrade system packages
+  ansible.builtin.apt:
+    upgrade: dist
+  when: gitlab_apt_upgrade | bool
+
+- name: Add the GitLab CE repository
+  ansible.builtin.deb822_repository:
+    name: gitlab-ce
+    uris: "https://packages.gitlab.com/gitlab/gitlab-ce/ubuntu/{{ ansible_facts['distribution_release'] }}"
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: main
+    signed_by: https://packages.gitlab.com/gpgkey/gpg.key
+
+- name: Install GitLab CE
+  ansible.builtin.apt:
+    name: "gitlab-ce{{ '=' ~ gitlab_version if gitlab_version else '' }}"
+    update_cache: true
+
+- name: Configure gitlab.rb
+  ansible.builtin.lineinfile:
+    path: /etc/gitlab/gitlab.rb
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+  loop:
+    - regexp: '^external_url\s'
+      line: 'external_url "{{ gitlab_external_url }}"'
+    - regexp: '^letsencrypt\[.enable.\]'
+      line: "letsencrypt['enable'] = {{ gitlab_use_letsencrypt | string | lower }}"
+    - regexp: '^letsencrypt\[.contact_emails.\]'
+      line: "letsencrypt['contact_emails'] = {{ [gitlab_letsencrypt_email] | select | to_json }}"
+  loop_control:
+    label: "{{ item.line }}"
+
+- name: Add extra settings to gitlab.rb
+  ansible.builtin.blockinfile:
+    path: /etc/gitlab/gitlab.rb
+    block: "{{ gitlab_extra_config }}"
+    marker: "# {mark} ANSIBLE MANAGED: gitlab_extra_config"
+
+# Always run (it is idempotent) so a previously failed reconfigure is retried
+- name: Apply the configuration (takes several minutes the first time)
+  ansible.builtin.command: gitlab-ctl reconfigure
+  register: gitlab_reconfigure
+  changed_when: gitlab_reconfigure.stdout is search('[1-9][0-9]*/[0-9]+ resources updated')
+
+- name: Create the initial backup
+  ansible.builtin.command:
+    cmd: gitlab-backup create
+    creates: /var/opt/gitlab/backups/*_gitlab_backup.tar
+  when: gitlab_create_backup | bool
+
+- name: Read the initial root password
+  ansible.builtin.command: cat /etc/gitlab/initial_root_password
+  register: gitlab_root_password
+  changed_when: false
+  failed_when: false
+  when: gitlab_show_root_password | bool
+
+- name: Show how to log in
+  ansible.builtin.debug:
+    msg:
+      - "GitLab: {{ gitlab_external_url }}  (user: root)"
+      - >-
+        {{ gitlab_root_password.stdout | default('', true)
+           or 'Password: sudo cat /etc/gitlab/initial_root_password (deleted after 24h)' }}

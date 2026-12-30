@@ -1,0 +1,28 @@
+---
+# GitLab URL; override it when GitLab is not managed by this playbook
+gitlab_runner_url: "{{ gitlab_external_url }}"
+
+# Runner authentication token (glrt-...). Empty = create an instance runner automatically
+# on the first host of the "gitlab" group.
+gitlab_runner_token: ""
+gitlab_runner_name: "{{ ansible_facts['hostname'] }}-runner"
+
+# Exact package version, e.g. "19.7.0-1". Empty = latest on first install, then left alone.
+gitlab_runner_version: ""
+
+gitlab_runner_executor: docker  # docker | shell
+gitlab_runner_docker_image: alpine:latest
+# Needed for docker-in-docker builds
+gitlab_runner_docker_privileged: false
+# "host:ip" entries for job containers. In local-hostname mode GitLab itself is added by default.
+gitlab_runner_docker_extra_hosts: >-
+  {{ [gitlab_local_hostname ~ ':' ~ gitlab_server_ip] if gitlab_server_ip and not gitlab_domain else [] }}
+
+# Only used for auto-created runners; otherwise set these in the GitLab UI
+gitlab_runner_tags: []
+gitlab_runner_run_untagged: true
+
+# Max jobs running in parallel on this machine
+gitlab_runner_concurrent: 2
+# CA file path on the runner host, if GitLab uses a self-signed certificate
+gitlab_runner_tls_ca_file: ""

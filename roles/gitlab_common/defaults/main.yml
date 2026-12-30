@@ -1,0 +1,19 @@
+---
+# Settings shared by the gitlab and gitlab_runner roles.
+
+# Public IPv4 of the GitLab server
+gitlab_server_ip: ""
+
+# Real domain (DNS must point to gitlab_server_ip). Empty = IP / local hostname mode.
+gitlab_domain: ""
+# HTTPS via Let's Encrypt; only used when gitlab_domain is set
+gitlab_letsencrypt: true
+
+# Only used when gitlab_domain is empty
+gitlab_local_hostname: gitlab.local
+gitlab_access_via: ip  # ip | hostname
+
+# Computed from the values above; override to force a specific URL
+gitlab_external_url: >-
+  {{ (('https://' if gitlab_letsencrypt | bool else 'http://') ~ gitlab_domain) if gitlab_domain
+     else 'http://' ~ (gitlab_local_hostname if gitlab_access_via == 'hostname' else gitlab_server_ip) }}
